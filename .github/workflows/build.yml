@@ -19,10 +19,10 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudsTPA
-          version: 1.0.0
+          version: 1.1.0
           main: com.strudsen.tpa.StrudsTPA
           api-version: '1.21'
-          description: DonutSMP-style TPA system with Accept/Decline GUI, /tpahere, /tpaccept, /tpadeny, /tpacancel, and /tpauto
+          description: DonutSMP-style instant TPA system with Accept/Decline GUI, /tpahere, /tpaccept, /tpadeny, /tpacancel, and /tpauto
           softdepend: [StrudSMPCore, StrudsCombat]
           commands:
             tpa:
@@ -54,7 +54,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudsTPA</artifactId>
-              <version>1.0.0</version>
+              <version>1.1.0</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -119,7 +119,6 @@ jobs:
           import org.bukkit.persistence.PersistentDataType;
           import org.bukkit.plugin.Plugin;
           import org.bukkit.plugin.java.JavaPlugin;
-          import org.bukkit.scheduler.BukkitTask;
           import org.jetbrains.annotations.NotNull;
 
           import java.io.File;
@@ -131,12 +130,10 @@ jobs:
               private static final String GUI_CONFIRM_TITLE = "Teleport Request";
               private static final String GUI_SELECT_TITLE = "Teleport - Select Player";
               private static final long REQUEST_EXPIRE_MS = 60_000L; // 60 seconds
-              private static final int WARMUP_SECONDS = 3;
 
               // Target UUID -> List of incoming requests (newest last)
               private final Map<UUID, List<TpaRequest>> incomingRequests = new HashMap<>();
               private final Set<UUID> autoAcceptPlayers = new HashSet<>();
-              private final Map<UUID, BukkitTask> activeWarmups = new HashMap<>();
 
               private NamespacedKey actionKey;
               private NamespacedKey senderUuidKey;
@@ -157,7 +154,7 @@ jobs:
                   // Clean up expired requests every 5 seconds
                   Bukkit.getScheduler().runTaskTimer(this, this::cleanupExpiredRequests, 100L, 100L);
 
-                  getLogger().info("StrudsTPA enabled! /tpa, /tpahere, /tpaccept, /tpadeny, /tpacancel, and /tpauto active.");
+                  getLogger().info("StrudsTPA v1.1.0 enabled! Instant teleportation active.");
               }
 
               @Override
@@ -222,7 +219,6 @@ jobs:
                       return;
                   }
 
-                  // Check StrudSMPCore Privacy settings if installed
                   String privacyKey = tpaHere ? "tphere_requests" : "tp_requests";
                   String privacySetting = getCorePrivacySetting(target.getUniqueId(), privacyKey);
                   if (privacySetting.equalsIgnoreCase("OFF")) {
@@ -238,10 +234,10 @@ jobs:
 
                   // Auto-accept immediately if target has /tpauto enabled
                   if (autoAcceptPlayers.contains(target.getUniqueId())) {
-                      requester.sendMessage(Component.text(target.getName() + " has /tpauto enabled — accepting automatically!", NamedTextColor.GREEN));
+                      requester.sendMessage(Component.text(target.getName() + " has /tpauto enabled — teleporting automatically!", NamedTextColor.GREEN));
                       target.sendMessage(Component.text("Auto-accepted teleport request from " + requester.getName() + ".", NamedTextColor.GREEN));
                       list.remove(req);
-                      executeTeleportWithWarmup(req);
+                      executeInstantTeleport(req);
                       return;
                   }
 
@@ -285,7 +281,6 @@ jobs:
                       return;
                   }
 
-                  // If player specified a name (/tpaccept <player>), accept directly; otherwise pop up the Accept/Decline GUI!
                   if (args.length >= 1) {
                       TpaRequest match = findRequestBySenderName(list, args[0]);
                       if (match == null) {
@@ -293,11 +288,10 @@ jobs:
                           return;
                       }
                       list.remove(match);
-                      executeTeleportWithWarmup(match);
+                      executeInstantTeleport(match);
                       return;
                   }
 
-                  // Pop up the Accept / Decline confirmation GUI for the latest request
                   TpaRequest latest = list.get(list.size() - 1);
                   openConfirmGUI(target, latest);
               }
@@ -359,13 +353,13 @@ jobs:
                   ItemStack filler = makeItem(Material.GRAY_STAINED_GLASS_PANE, Component.text(" "), List.of(), null, null);
                   for (int i = 0; i < 27; i++) inv.setItem(i, filler);
 
-                  // Slot 11: Green Lime Wool -> ACCEPT
+                  // Slot 11: Green Lime Wool -> INSTANT ACCEPT
                   inv.setItem(11, makeItem(
                           Material.LIME_WOOL,
                           Component.text("ACCEPT TELEPORT", NamedTextColor.GREEN, TextDecoration.BOLD),
                           List.of(
                                   Component.text(req.tpaHere ? "You will teleport to " + req.senderName : req.senderName + " will teleport to you", NamedTextColor.GRAY),
-                                  Component.text("Click to accept!", NamedTextColor.GREEN)
+                                  Component.text("Click to teleport immediately!", NamedTextColor.GREEN)
                           ),
                           "ACCEPT_REQ",
                           req.senderId.toString()
@@ -478,7 +472,7 @@ jobs:
                               return;
                           }
                           list.remove(found);
-                          executeTeleportWithWarmup(found);
+                          executeInstantTeleport(found);
                       }
                       case "DECLINE_REQ" -> {
                           player.closeInventory();
@@ -502,8 +496,8 @@ jobs:
                   }
               }
 
-              // ==================== WARMUP & ASYNC TELEPORT ====================
-              private void executeTeleportWithWarmup(TpaRequest req) {
+              // ==================== INSTANT ASYNC TELEPORT ====================
+              private void executeInstantTeleport(TpaRequest req) {
                   Player sender = Bukkit.getPlayer(req.senderId);
                   Player target = Bukkit.getPlayer(req.targetId);
 
@@ -519,67 +513,22 @@ jobs:
 
                   if (isInCombat(mover)) return;
 
-                  // Cancel any existing warmup for this player
-                  BukkitTask old = activeWarmups.remove(mover.getUniqueId());
-                  if (old != null) old.cancel();
-
-                  Location startLoc = mover.getLocation().clone();
-                  mover.sendMessage(Component.text("Teleporting to ", NamedTextColor.GREEN)
-                          .append(Component.text(destinationPlayer.getName(), NamedTextColor.GOLD, TextDecoration.BOLD))
-                          .append(Component.text(" in " + WARMUP_SECONDS + " seconds... Don't move!", NamedTextColor.GREEN)));
-
                   if (!mover.equals(target)) {
                       target.sendMessage(Component.text("Accepted ", NamedTextColor.GREEN)
                               .append(Component.text(sender.getName(), NamedTextColor.GOLD))
                               .append(Component.text("'s teleport request!", NamedTextColor.GREEN)));
                   }
 
-                  final int[] secondsLeft = {WARMUP_SECONDS};
-                  BukkitTask task = Bukkit.getScheduler().runTaskTimer(this, () -> {
-                      if (!mover.isOnline() || !destinationPlayer.isOnline()) {
-                          cancelWarmup(mover.getUniqueId());
-                          return;
+                  Location dest = destinationPlayer.getLocation();
+                  mover.teleportAsync(dest).thenAccept(ok -> {
+                      if (ok) {
+                          mover.playSound(dest, Sound.ENTITY_ENDERMAN_TELEPORT, 1f, 1f);
+                          destinationPlayer.playSound(dest, Sound.ENTITY_ENDERMAN_TELEPORT, 0.7f, 1.2f);
+                          mover.sendMessage(Component.text("Teleported to ", NamedTextColor.GREEN)
+                                  .append(Component.text(destinationPlayer.getName(), NamedTextColor.GOLD, TextDecoration.BOLD))
+                                  .append(Component.text("!", NamedTextColor.GREEN)));
                       }
-
-                      if (isInCombat(mover)) {
-                          cancelWarmup(mover.getUniqueId());
-                          return;
-                      }
-
-                      // Cancel if player moves more than 0.6 blocks
-                      if (mover.getWorld() != startLoc.getWorld() || mover.getLocation().distanceSquared(startLoc) > 0.36) {
-                          cancelWarmup(mover.getUniqueId());
-                          mover.playSound(mover.getLocation(), Sound.ENTITY_VILLAGER_NO, 0.8f, 1f);
-                          mover.sendMessage(Component.text("Teleport cancelled because you moved!", NamedTextColor.RED));
-                          return;
-                      }
-
-                      if (secondsLeft[0] <= 0) {
-                          cancelWarmup(mover.getUniqueId());
-                          Location dest = destinationPlayer.getLocation();
-                          mover.teleportAsync(dest).thenAccept(ok -> {
-                              if (ok) {
-                                  mover.playSound(dest, Sound.ENTITY_ENDERMAN_TELEPORT, 1f, 1f);
-                                  destinationPlayer.playSound(dest, Sound.ENTITY_ENDERMAN_TELEPORT, 0.7f, 1.2f);
-                                  mover.sendMessage(Component.text("Teleported to " + destinationPlayer.getName() + "!", NamedTextColor.GREEN));
-                              }
-                          });
-                          return;
-                      }
-
-                      mover.sendActionBar(Component.text("Teleporting in ", NamedTextColor.YELLOW)
-                              .append(Component.text(secondsLeft[0] + "s", NamedTextColor.GOLD, TextDecoration.BOLD))
-                              .append(Component.text(" — stand still!", NamedTextColor.GRAY)));
-                      mover.playSound(mover.getLocation(), Sound.BLOCK_NOTE_BLOCK_HAT, 0.6f, 1.2f);
-                      secondsLeft[0]--;
-                  }, 0L, 20L);
-
-                  activeWarmups.put(mover.getUniqueId(), task);
-              }
-
-              private void cancelWarmup(UUID uuid) {
-                  BukkitTask t = activeWarmups.remove(uuid);
-                  if (t != null) t.cancel();
+                  });
               }
 
               // ==================== CROSS-PLUGIN CHECKS (COMBAT & PRIVACY) ====================
@@ -670,7 +619,6 @@ jobs:
               @EventHandler
               public void onQuit(PlayerQuitEvent event) {
                   UUID id = event.getPlayer().getUniqueId();
-                  cancelWarmup(id);
                   incomingRequests.remove(id);
                   autoAcceptPlayers.remove(id);
                   for (List<TpaRequest> list : incomingRequests.values()) {
@@ -692,5 +640,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudsTPA-1.0.0
-          path: target/StrudsTPA-1.0.0.jar
+          name: StrudsTPA-1.1.0
+          path: target/StrudsTPA-1.1.0.jar
