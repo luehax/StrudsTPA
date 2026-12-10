@@ -19,7 +19,7 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudsTPA
-          version: 1.1.0
+          version: 1.1.1
           main: com.strudsen.tpa.StrudsTPA
           api-version: '1.21'
           description: DonutSMP-style instant TPA system with Accept/Decline GUI, /tpahere, /tpaccept, /tpadeny, /tpacancel, and /tpauto
@@ -54,7 +54,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudsTPA</artifactId>
-              <version>1.1.0</version>
+              <version>1.1.1</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -130,10 +130,12 @@ jobs:
               private static final String GUI_CONFIRM_TITLE = "Teleport Request";
               private static final String GUI_SELECT_TITLE = "Teleport - Select Player";
               private static final long REQUEST_EXPIRE_MS = 60_000L; // 60 seconds
+              private static final long REQUEST_COOLDOWN_MS = 5_000L; // 5-second send cooldown
 
               // Target UUID -> List of incoming requests (newest last)
               private final Map<UUID, List<TpaRequest>> incomingRequests = new HashMap<>();
               private final Set<UUID> autoAcceptPlayers = new HashSet<>();
+              private final Map<UUID, Long> lastRequestSentMs = new HashMap<>();
 
               private NamespacedKey actionKey;
               private NamespacedKey senderUuidKey;
@@ -154,7 +156,7 @@ jobs:
                   // Clean up expired requests every 5 seconds
                   Bukkit.getScheduler().runTaskTimer(this, this::cleanupExpiredRequests, 100L, 100L);
 
-                  getLogger().info("StrudsTPA v1.1.0 enabled! Instant teleportation active.");
+                  getLogger().info("StrudsTPA v1.1.1 enabled! Instant teleportation active.");
               }
 
               @Override
@@ -200,8 +202,9 @@ jobs:
                           } else {
                               autoAcceptPlayers.add(id);
                               player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 0.8f, 1.3f);
-                              player.sendMessage(Component.text("Auto-Accept Teleport Requests: ", NamedTextColor.YELLOW)
-                                      .append(Component.text("ON", NamedTextColor.GREEN, TextDecoration.BOLD)));
+                              player.sendMessage(Component.text("Auto-Accept Incoming /tpa Requests: ", NamedTextColor.YELLOW)
+                                      .append(Component.text("ON", NamedTextColor.GREEN, TextDecoration.BOLD))
+                                      .append(Component.text(" (/tpahere still requires manual accept)", NamedTextColor.GRAY)));
                           }
                       }
                   }
@@ -219,6 +222,14 @@ jobs:
                       return;
                   }
 
+                  long now = System.currentTimeMillis();
+                  Long lastSent = lastRequestSentMs.get(requester.getUniqueId());
+                  if (lastSent != null && (now - lastSent) < REQUEST_COOLDOWN_MS) {
+                      long secLeft = (long) Math.ceil((REQUEST_COOLDOWN_MS - (now - lastSent)) / 1000.0);
+                      requester.sendMessage(Component.text("Please wait " + secLeft + "s before sending another teleport request!", NamedTextColor.RED));
+                      return;
+                  }
+
                   String privacyKey = tpaHere ? "tphere_requests" : "tp_requests";
                   String privacySetting = getCorePrivacySetting(target.getUniqueId(), privacyKey);
                   if (privacySetting.equalsIgnoreCase("OFF")) {
@@ -229,11 +240,13 @@ jobs:
                   List<TpaRequest> list = incomingRequests.computeIfAbsent(target.getUniqueId(), k -> new ArrayList<>());
                   list.removeIf(r -> r.senderId.equals(requester.getUniqueId()) || r.isExpired());
 
-                  TpaRequest req = new TpaRequest(requester.getUniqueId(), requester.getName(), target.getUniqueId(), tpaHere, System.currentTimeMillis() + REQUEST_EXPIRE_MS);
+                  lastRequestSentMs.put(requester.getUniqueId(), now);
+
+                  TpaRequest req = new TpaRequest(requester.getUniqueId(), requester.getName(), target.getUniqueId(), tpaHere, now + REQUEST_EXPIRE_MS);
                   list.add(req);
 
-                  // Auto-accept immediately if target has /tpauto enabled
-                  if (autoAcceptPlayers.contains(target.getUniqueId())) {
+                  // Auto-accept immediately ONLY for /tpa (players TPing to target), never /tpahere
+                  if (!tpaHere && autoAcceptPlayers.contains(target.getUniqueId())) {
                       requester.sendMessage(Component.text(target.getName() + " has /tpauto enabled — teleporting automatically!", NamedTextColor.GREEN));
                       target.sendMessage(Component.text("Auto-accepted teleport request from " + requester.getName() + ".", NamedTextColor.GREEN));
                       list.remove(req);
@@ -621,6 +634,7 @@ jobs:
                   UUID id = event.getPlayer().getUniqueId();
                   incomingRequests.remove(id);
                   autoAcceptPlayers.remove(id);
+                  lastRequestSentMs.remove(id);
                   for (List<TpaRequest> list : incomingRequests.values()) {
                       list.removeIf(r -> r.senderId.equals(id));
                   }
@@ -635,10 +649,10 @@ jobs:
           EOF
 
       - name: Compile JAR
-        run: mvn clean package
+        run: mvn -B package
 
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudsTPA-1.1.0
-          path: target/StrudsTPA-1.1.0.jar
+          name: StrudsTPA-1.1.1
+          path: target/StrudsTPA-1.1.1.jar
