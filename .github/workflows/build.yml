@@ -245,7 +245,14 @@ jobs:
                   TpaRequest req = new TpaRequest(requester.getUniqueId(), requester.getName(), target.getUniqueId(), tpaHere, now + REQUEST_EXPIRE_MS);
                   list.add(req);
 
-                  // Auto-accept immediately ONLY for /tpa (players TPing to target), never /tpahere
+                  // Block sending if either player is in combat
+                  if (isInCombat(requester)) return;
+                  if (isInCombatSilent(target)) {
+                      requester.sendMessage(Component.text(target.getName() + " is currently in combat and cannot teleport!", NamedTextColor.RED));
+                      return;
+                  }
+
+                  // Auto-accept immediately ONLY for /tpa (players TPing to target), never /tpahere, and never in combat
                   if (!tpaHere && autoAcceptPlayers.contains(target.getUniqueId())) {
                       requester.sendMessage(Component.text(target.getName() + " has /tpauto enabled — teleporting automatically!", NamedTextColor.GREEN));
                       target.sendMessage(Component.text("Auto-accepted teleport request from " + requester.getName() + ".", NamedTextColor.GREEN));
@@ -524,7 +531,15 @@ jobs:
                   Player mover = req.tpaHere ? target : sender;
                   Player destinationPlayer = req.tpaHere ? sender : target;
 
-                  if (isInCombat(mover)) return;
+                  if (isInCombat(mover)) {
+                      destinationPlayer.sendMessage(Component.text(mover.getName() + " is in combat — teleport cancelled!", NamedTextColor.RED));
+                      return;
+                  }
+                  if (isInCombatSilent(destinationPlayer)) {
+                      mover.sendMessage(Component.text(destinationPlayer.getName() + " is in combat — teleport cancelled!", NamedTextColor.RED));
+                      destinationPlayer.sendMessage(Component.text("Teleport cancelled because you are in combat!", NamedTextColor.RED));
+                      return;
+                  }
 
                   if (!mover.equals(target)) {
                       target.sendMessage(Component.text("Accepted ", NamedTextColor.GREEN)
@@ -545,17 +560,24 @@ jobs:
               }
 
               // ==================== CROSS-PLUGIN CHECKS (COMBAT & PRIVACY) ====================
-              private boolean isInCombat(Player player) {
+              private boolean isInCombatSilent(Player player) {
                   Plugin combat = Bukkit.getPluginManager().getPlugin("StrudsCombat");
                   if (combat != null && combat.isEnabled()) {
                       try {
                           Method m = combat.getClass().getMethod("isInCombat", Player.class);
                           Object res = m.invoke(combat, player);
                           if (res instanceof Boolean inCombat && inCombat) {
-                              player.sendMessage(Component.text("You cannot teleport while in combat!", NamedTextColor.RED));
                               return true;
                           }
                       } catch (Exception ignored) {}
+                  }
+                  return false;
+              }
+
+              private boolean isInCombat(Player player) {
+                  if (isInCombatSilent(player)) {
+                      player.sendMessage(Component.text("You cannot teleport while in combat!", NamedTextColor.RED));
+                      return true;
                   }
                   return false;
               }
